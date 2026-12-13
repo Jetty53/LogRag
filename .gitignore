@@ -1,0 +1,8 @@
+.claude/
+.venv-langflow/
+.env
+*.log
+data/
+__pycache__/
+*.pyc
+.langflow/

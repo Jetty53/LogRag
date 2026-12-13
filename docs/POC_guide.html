@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>LogRAG Setup &amp; Architecture Guide</title>
+<meta name="claude:search" content="Technical setup and architecture guide for LogRAG, a local log root-cause-analysis agent built on Postgres, a Python MCP server and a Langflow agent. Walks through installing every piece on a fresh machine, explains each source file, how zip ingestion and format-agnostic schema inference work, what each of the 15 MCP tools does (including the three deterministic, backend-verified ones added to stop the model fabricating or skipping its own Investigation path, ruled-out findings and root cause), the deterministic Langflow post-processing custom component that force-corrects the final answer, and how the Langflow flow wires Chat Input, Prompt Template, an Agent, MCP Tools, a language model and that post-processing step together. Reads like an engineering README or onboarding runbook.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    /* palette: warm paper + ink, single accent (slate blue), mono for code/paths */
+    --bg: #f6f4ef;
+    --panel: #ffffff;
+    --panel-2: #efece3;
+    --ink: #22201b;
+    --ink-dim: #5c584e;
+    --line: #ddd8c9;
+    --accent: #3b5b7a;
+    --accent-soft: #e7eef4;
+    --good: #2f6f4e;
+    --warn: #9a5a1f;
+    --bad: #a23c3c;
+    --code-bg: #1f2420;
+    --code-ink: #e7e3d6;
+    --font-display: 'Source Serif 4', Georgia, serif;
+    --font-body: 'Inter', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    /* layout: fixed left table-of-contents rail + single-column reading column */
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg: #1a1c19;
+      --panel: #222522;
+      --panel-2: #282b27;
+      --ink: #e9e6dc;
+      --ink-dim: #a9a494;
+      --line: #3a3d37;
+      --accent: #8fb3d9;
+      --accent-soft: #273242;
+      --good: #6fbf93;
+      --warn: #d99a52;
+      --bad: #e18080;
+      --code-bg: #14160f;
+      --code-ink: #d9d4c4;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg: #1a1c19;
+    --panel: #222522;
+    --panel-2: #282b27;
+    --ink: #e9e6dc;
+    --ink-dim: #a9a494;
+    --line: #3a3d37;
+    --accent: #8fb3d9;
+    --accent-soft: #273242;
+    --good: #6fbf93;
+    --warn: #d99a52;
+    --bad: #e18080;
+    --code-bg: #14160f;
+    --code-ink: #d9d4c4;
+    color-scheme: dark;
+  }
+
+  *{ box-sizing: border-box; }
+  html,body{ margin:0; padding:0; }
+  body{
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-body);
+    line-height: 1.55;
+    font-size: 16px;
+  }
+  h1,h2,h3,h4{
+    font-family: var(--font-display);
+    color: var(--ink);
+    text-wrap: balance;
+    line-height: 1.2;
+    margin: 0 0 0.5em 0;
+  }
+  a{ color: var(--accent); }
+  code, pre, kbd{ font-family: var(--font-mono); }
+  code{
+    background: var(--panel-2);
+    padding: 0.1em 0.4em;
+    border-radius: 4px;
+    font-size: 0.9em;
+    border: 1px solid var(--line);
+  }
+  pre{
+    background: var(--code-bg);
+    color: var(--code-ink);
+    padding: 16px 18px;
+    border-radius: 10px;
+    overflow-x: auto;
+    font-size: 0.86rem;
+    line-height: 1.55;
+  }
+  pre code{ background: none; border: none; padding: 0; color: inherit; }
+
+  .layout{
+    display: grid;
+    grid-template-columns: 260px minmax(0,780px);
+    gap: 48px;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 40px 24px 120px;
+    align-items: start;
+  }
+  @media (max-width: 920px){
+    .layout{ grid-template-columns: 1fr; }
+    nav.toc{ position: static; max-height: none; }
+  }
+
+  nav.toc{
+    position: sticky;
+    top: 24px;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+    border-right: 1px solid var(--line);
+    padding-right: 20px;
+    font-size: 0.86rem;
+  }
+  nav.toc .toc-title{
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-dim);
+    margin-bottom: 10px;
+  }
+  nav.toc ol{ list-style: none; margin: 0; padding: 0; counter-reset: toc; }
+  nav.toc li{ counter-increment: toc; margin: 2px 0; }
+  nav.toc li a{
+    display: block;
+    padding: 5px 8px;
+    border-radius: 6px;
+    text-decoration: none;
+    color: var(--ink-dim);
+  }
+  nav.toc li a:hover, nav.toc li a:focus{ background: var(--panel-2); color: var(--ink); }
+  nav.toc li a::before{
+    content: counter(toc) ".";
+    font-family: var(--font-mono);
+    color: var(--accent);
+    margin-right: 6px;
+  }
+
+  header.hero{
+    margin-bottom: 8px;
+  }
+  header.hero .kicker{
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 10px;
+  }
+  header.hero h1{ font-size: clamp(1.8rem, 3vw, 2.5rem); }
+  header.hero p.lede{
+    font-size: 1.05rem;
+    color: var(--ink-dim);
+    max-width: 62ch;
+    margin-top: 10px;
+  }
+
+  section{ margin: 56px 0; scroll-margin-top: 20px; }
+  section > h2{
+    font-size: 1.5rem;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 10px;
+    margin-bottom: 20px;
+  }
+  section > h2 .num{
+    font-family: var(--font-mono);
+    color: var(--accent);
+    margin-right: 10px;
+  }
+  h3{ font-size: 1.15rem; margin-top: 1.6em; }
+  p{ margin: 0.8em 0; max-width: 68ch; }
+  ul, ol{ max-width: 68ch; padding-left: 1.3em; }
+  li{ margin: 0.35em 0; }
+
+  .card{
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin: 16px 0;
+  }
+  .step{
+    display: grid;
+    grid-template-columns: 34px 1fr;
+    gap: 14px;
+    margin: 18px 0;
+  }
+  .step .n{
+    width: 34px; height: 34px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-weight: 600;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 0.95rem;
+  }
+  .step .body > :first-child{ margin-top: 0; }
+
+  table{ border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92rem; }
+  table.wide{ max-width: none; }
+  th, td{ text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th{ color: var(--ink-dim); font-weight: 600; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  td code{ white-space: nowrap; }
+
+  .pill{
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--ink-dim);
+  }
+  .pill.good{ color: var(--good); border-color: color-mix(in srgb, var(--good) 40%, var(--line)); }
+  .pill.warn{ color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+  .pill.new{ color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+
+  .note{
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 12px 16px;
+    border-radius: 0 8px 8px 0;
+    margin: 16px 0;
+    font-size: 0.94rem;
+  }
+  .note.warn{ border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--panel)); }
+  .note strong{ color: inherit; }
+
+  figure{ margin: 20px 0; }
+  figure img{
+    max-width: 100%;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    display: block;
+  }
+  figcaption{
+    font-size: 0.85rem;
+    color: var(--ink-dim);
+    margin-top: 8px;
+  }
+
+  .diagram{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    margin: 18px 0;
+  }
+  .diagram .box{
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 14px;
+    white-space: nowrap;
+  }
+  .diagram .arrow{ color: var(--ink-dim); }
+  .diagram .box.hl{ border-color: var(--accent); color: var(--accent); }
+
+  .filetree{ font-family: var(--font-mono); font-size: 0.86rem; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; overflow-x: auto; }
+  .filetree .path{ color: var(--ink-dim); }
+  .filetree .hl{ color: var(--accent); }
+
+  .toplink{ font-family: var(--font-mono); font-size: 0.78rem; }
+
+  @media print{
+    nav.toc{ display:none; }
+    .layout{ grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+  <nav class="toc" aria-label="Table of contents">
+    <div class="toc-title">On this page</div>
+    <ol>
+      <li><a href="#overview">Overview &amp; architecture</a></li>
+      <li><a href="#prereqs">Prerequisites</a></li>
+      <li><a href="#setup">Local setup, step by step</a></li>
+      <li><a href="#codebase">The codebase, file by file</a></li>
+      <li><a href="#ingest">How ingestion works</a></li>
+      <li><a href="#tools">The 15 MCP tools</a></li>
+      <li><a href="#deterministic">The deterministic layer</a></li>
+      <li><a href="#skill">The skill (system prompt)</a></li>
+      <li><a href="#flow">The Langflow flow, wired</a></li>
+      <li><a href="#request">A question, end to end</a></li>
+      <li><a href="#limits">Known limits &amp; what's next</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="kicker">LogRAG &middot; internal engineering guide</div>
+      <h1>Setting up and understanding LogRAG</h1>
+      <p class="lede">
+        LogRAG is a local proof of concept: you give it a zip of log files, ask it a question
+        in plain language, and an LLM agent investigates by calling a small set of tools &mdash;
+        hopping from one log line to another via shared correlation ids &mdash; and answers with
+        its reasoning plus exact <code>path:line_no</code> citations. A second, fully
+        deterministic layer then force-corrects the parts of the answer an LLM has repeatedly
+        gotten wrong (a fabricated hop chain, a buried finding, an ignored root cause) using
+        values computed straight from the backend, never from the model's own prose. This page
+        explains how to stand the whole thing up on a fresh machine, then walks through every
+        moving part.
+      </p>
+    </header>
+
+    <section id="overview">
+      <h2><span class="num">1</span>Overview &amp; architecture</h2>
+      <p>Three processes work together. Two run in Docker, one runs natively on the host:</p>
+      <div class="diagram">
+        <div class="box hl">Langflow<br><span style="color:var(--ink-dim)">host, native</span></div>
+        <div class="arrow">&harr;</div>
+        <div class="box hl">Ollama<br><span style="color:var(--ink-dim)">host, native &mdash; ingest-time only</span></div>
+      </div>
+      <div class="diagram">
+        <div class="box">Langflow Agent</div>
+        <div class="arrow">&rarr; MCP (SSE) &rarr;</div>
+        <div class="box">MCP server<br><span style="color:var(--ink-dim)">Docker: deploy-mcp-1</span></div>
+        <div class="arrow">&rarr;</div>
+        <div class="box">Postgres<br><span style="color:var(--ink-dim)">Docker: lograg-postgres</span></div>
+      </div>
+      <div class="diagram">
+        <div class="box">Langflow Agent</div>
+        <div class="arrow">&rarr;</div>
+        <div class="box hl">Append Investigation Path<br><span style="color:var(--ink-dim)">custom component</span></div>
+        <div class="arrow">&rarr; plain HTTP &rarr;</div>
+        <div class="box">MCP server<br><span style="color:var(--ink-dim)">/root_cause, /ruled_out_findings, /investigation_path</span></div>
+        <div class="arrow">&rarr;</div>
+        <div class="box">Chat Output</div>
+      </div>
+      <p>
+        <strong>Langflow</strong> hosts the agent graph: a chat input, a language model (Azure
+        OpenAI GPT-4o by default &mdash; any chat model works), a prompt template holding the
+        agent's instructions (the "skill"), an MCP Tools node, a deterministic post-processing
+        custom component, and a chat output. It runs natively on the host; its own Docker image
+        works identically if your environment allows it &mdash; just point the MCP Tools node's
+        server URL at the container's name instead of <code>127.0.0.1</code>.
+      </p>
+      <p>
+        <strong>Ollama</strong> is used only at ingest time, briefly, to classify a log format
+        <code>parse.py</code> doesn't already recognize (&sect;5) &mdash; it has no role in
+        answering questions; that's entirely the Langflow agent's language model.
+      </p>
+      <p>
+        <strong>The MCP server</strong> (<code>lograg/mcp_server.py</code>, built on FastMCP) is
+        the only thing that talks to Postgres or reads log files. It exposes fifteen tools
+        (&sect;6) over SSE on port <code>8010</code>, plus three plain HTTP routes (&sect;7) a
+        Langflow custom component calls directly &mdash; bypassing the agent/LLM loop entirely
+        for the parts of the answer that must never be left to a model's own prose.
+      </p>
+      <p>
+        <strong>Postgres</strong> holds a deliberately small index &mdash; file metadata,
+        cached error/warning lines, correlation-id pointers, and per-file aggregate counts
+        &mdash; never one row per log line. The actual log text lives in a zip on local disk and
+        is read back on demand. &sect;5 explains why.
+      </p>
+    </section>
+
+    <section id="prereqs">
+      <h2><span class="num">2</span>Prerequisites</h2>
+      <table>
+        <tr><th>Tool</th><th>Why</th><th>Tested with</th></tr>
+        <tr><td>Docker Desktop</td><td>Runs Postgres and the MCP server</td><td>29.x, WSL2 backend</td></tr>
+        <tr><td>Python 3.12/3.13</td><td>Runs the MCP server (in-container) and lets you call the same code directly for testing</td><td>via the <code>py</code> launcher on Windows</td></tr>
+        <tr><td>Ollama</td><td>Ingest-time log-format classification only (not used to answer questions)</td><td>native install, not containerized</td></tr>
+        <tr><td>Langflow</td><td>Hosts and runs the agent graph</td><td><code>pip install langflow</code> (native), or Langflow's own Docker image</td></tr>
+        <tr><td>An LLM for retrieval</td><td>The model the Agent node actually reasons with</td><td>Azure OpenAI GPT-4o in this build; any Langflow-supported chat model works &mdash; see the note below on why a weaker local model is not recommended here</td></tr>
+      </table>
+      <div class="note warn">
+        <strong>Don't swap the retrieval model for the ingest-time Ollama model.</strong> They
+        solve different problems: GPT-4o (or similar) does the actual multi-hop reasoning a
+        question needs; Ollama's small local model is used once, briefly, at ingest time to
+        classify an unfamiliar log shape. Using the same small model for both made answers
+        worse, not simpler, in testing &mdash; keep them separate.
+      </div>
+      <div class="note">
+        On Windows, run Docker-facing shell commands from PowerShell or Git Bash; this guide
+        shows both where it matters. Paths with spaces (a common Windows default, e.g. under
+        <code>Documents</code>) should be quoted.
+      </div>
+    </section>
+
+    <section id="setup">
+      <h2><span class="num">3</span>Local setup, step by step</h2>
+
+      <div class="step">
+        <div class="n">1</div>
+        <div class="body">
+          <h3 style="margin-top:0">Get the project and its <code>.env</code></h3>
+          <p>Copy the project folder to the new machine, then check or create its <code>.env</code> in the project root:</p>
+          <pre><code># Ollama (Windows host process — not the containers; ingest-time schema inference only)
+OLLAMA_HOST=0.0.0.0:11434
+OLLAMA_MODEL=qwen2.5:7b-instruct
+OLLAMA_API_BASE=http://host.docker.internal:11434
+
+# Postgres (published on the host as POSTGRES_PORT)
+POSTGRES_USER=lograg
+POSTGRES_PASSWORD=lograg
+POSTGRES_DB=lograg
+POSTGRES_PORT=5433
+LOGRAG_DATABASE_URL=postgresql://lograg:lograg@127.0.0.1:5433/lograg
+
+# MCP
+FASTMCP_HOST=0.0.0.0
+MCP_PORT=8010
+MCP_SSE_URL=http://127.0.0.1:8010/sse
+
+# Langflow (runs natively on the host by default — see deploy/README.md)
+LANGFLOW_PORT=7860
+LANGFLOW_AUTO_LOGIN=true</code></pre>
+          <p>
+            These are the actual values used throughout this guide; change the ports/credentials
+            if they collide with something already running.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">2</div>
+        <div class="body">
+          <h3 style="margin-top:0">Start Postgres and the MCP server (Docker)</h3>
+          <p>From the project root:</p>
+          <pre><code>docker compose --env-file .env -f deploy/docker-compose.yml up -d --build</code></pre>
+          <p>
+            This builds <code>deploy/Dockerfile.mcp</code> (a thin <code>python:3.12-slim</code>
+            image with <code>lograg/</code> copied in) and starts two containers:
+            <code>lograg-postgres</code> and the MCP server, published on
+            <code>localhost:5433</code> and <code>localhost:8010</code>. The MCP container mounts
+            <code>./data</code> from the host, which matters &mdash; it's where ingested zips are
+            permanently stored (&sect;5), in a named volume (<code>pgdata</code>) that survives a
+            container rebuild.
+          </p>
+          <p>Confirm both are healthy:</p>
+          <pre><code>docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs mcp --tail 20
+# expect: "Uvicorn running on http://0.0.0.0:8010"</code></pre>
+          <div class="note warn">
+            <strong>Whenever you change anything under <code>lograg/</code></strong>, the MCP
+            container must be rebuilt &mdash; the source is baked into the image at build time,
+            not volume-mounted:
+            <code>docker compose -f deploy/docker-compose.yml build mcp &amp;&amp;
+            docker compose -f deploy/docker-compose.yml up -d mcp</code>.
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">3</div>
+        <div class="body">
+          <h3 style="margin-top:0">Install Ollama and pull the schema-inference model</h3>
+          <pre><code># install Ollama (ollama.com), then:
+ollama pull qwen2.5:7b-instruct
+ollama serve   # usually already running as a background service after install</code></pre>
+          <p>
+            Check it answers on <code>11434</code>: <code>curl http://127.0.0.1:11434/api/tags</code>.
+            Any Ollama-served chat model works here; this is only ever called at ingest time for
+            an unrecognized log format, never to answer a question.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">4</div>
+        <div class="body">
+          <h3 style="margin-top:0">Install and run Langflow</h3>
+          <pre><code>pip install langflow
+langflow run   # serves the UI on http://127.0.0.1:7860</code></pre>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">5</div>
+        <div class="body">
+          <h3 style="margin-top:0">Import the flow (fastest path)</h3>
+          <p>
+            <code>LogRAG Agent.json</code>, at the project root, is a full export of the working
+            flow &mdash; every node, every wire, and the custom component's code, already baked
+            in. In Langflow: <strong>Flows &rarr; Import</strong>, pick that file, and you have
+            the whole graph (&sect;8) in one step. You still need to:
+          </p>
+          <ul>
+            <li>Point the <strong>MCP Tools</strong> node at your own MCP server (default
+              <code>http://127.0.0.1:8010/sse</code>, named e.g. <code>lograg-rca</code>).</li>
+            <li>Set your own model credentials on the language-model node (step 6 below).</li>
+            <li>Check the <strong>Append Investigation Path</strong> node's URL field points at
+              your MCP server's host/port (&sect;7 explains what it does).</li>
+          </ul>
+          <p>
+            Prefer to build it by hand instead (or your Langflow version can't import this flow
+            version)? Add six components &mdash; <strong>Chat Input</strong>, a <strong>Language
+            Model</strong>, an <strong>MCP Tools</strong> component pointed at this server, a
+            <strong>Prompt Template</strong> holding the skill text (step 6), an
+            <strong>Agent</strong>, a <strong>custom component</strong> whose code is
+            <code>langflow_components/append_investigation_path.py</code> (&sect;7), and a
+            <strong>Chat Output</strong> &mdash; and wire <code>Agent &rarr; custom component
+            &rarr; Chat Output</code> (not Agent directly to Chat Output). &sect;8 shows the full
+            wiring with an annotated screenshot.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">6</div>
+        <div class="body">
+          <h3 style="margin-top:0">Set model credentials</h3>
+          <p>
+            The imported flow's language-model node expects an Azure OpenAI deployment; add your
+            key as a Langflow global variable (<strong>Settings &rarr; Global Variables</strong>,
+            name it to match the node's <code>api_key</code> field) and set your own
+            <code>azure_endpoint</code>/deployment name on the node &mdash; the ones in the
+            exported flow are this project's own org values and won't work for you. Swapping the
+            node for any other Langflow-supported chat model (OpenAI, Anthropic, a different
+            Azure deployment) is a one-node change; just keep whatever model you pick wired into
+            the Agent's <strong>Language Model</strong> input.
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">7</div>
+        <div class="body">
+          <h3 style="margin-top:0">Load the skill into the Prompt Template</h3>
+          <p>
+            If you imported the flow, this is already populated &mdash; but paste the current
+            contents of <code>lograg/skills/log_analyst.md</code> into the Prompt Template node's
+            <strong>Template</strong> field whenever that file changes; a local edit does not
+            propagate into a running flow by itself (&sect;9).
+          </p>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="n">8</div>
+        <div class="body">
+          <h3 style="margin-top:0">Test it</h3>
+          <p>
+            Open the Playground on a <strong>fresh chat session</strong> (the MCP Tools node
+            caches its tool list per session, so always start a new one after the MCP server's
+            tool list changes) and ask a question, e.g. <em>"what caused the outage?"</em>. With
+            no zip path given, <code>ingest()</code> uses whatever default zip is already under
+            <code>data/zips/</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="codebase">
+      <h2><span class="num">4</span>The codebase, file by file</h2>
+      <div class="filetree">
+<span class="path">lograg/</span>
+  <span class="hl">config.py</span>        <span class="path"># env vars, paths, model names — one place everything else reads from</span>
+  <span class="hl">db.py</span>            <span class="path"># schema (CREATE TABLE ...), connect(), execute()/executemany() helpers, reset_zip()</span>
+  <span class="hl">parse.py</span>         <span class="path"># the fast, hardcoded log regexes (Postgres-style + pid/level) + correlation-id patterns</span>
+  <span class="hl">schema_infer.py</span>  <span class="path"># LLM-assisted parsing-recipe inference for log shapes parse.py doesn't recognize</span>
+  <span class="hl">ingest.py</span>        <span class="path"># turns one uploaded zip into rows in Postgres + a permanent copy on disk</span>
+  <span class="hl">tools.py</span>         <span class="path"># all 15 tools' actual logic, plus the deterministic trail/root-cause/ruled-out tracking</span>
+  <span class="hl">mcp_server.py</span>    <span class="path"># FastMCP wrapper: exposes tools.py as MCP tools + 3 plain HTTP routes + the skill resource</span>
+  skills/
+    <span class="hl">log_analyst.md</span> <span class="path"># the agent's entire system prompt / behavior contract</span>
+<span class="path">langflow_components/</span>
+  <span class="hl">append_investigation_path.py</span> <span class="path"># the Langflow custom component — &sect;7</span>
+data/
+  zips/                <span class="path"># permanent on-disk store for every ingested zip (source of truth for line text)</span>
+deploy/
+  docker-compose.yml   <span class="path"># postgres + mcp services</span>
+  Dockerfile.mcp        <span class="path"># builds the MCP server's image</span>
+<span class="path">LogRAG Agent.json</span>  <span class="path"># full exported Langflow flow — importable as-is (&sect;3, step 5)</span>
+      </div>
+      <p>
+        Each file has one job, and the dependency direction is strictly top-to-bottom in that
+        list: <code>tools.py</code> and <code>ingest.py</code> both depend on <code>db.py</code>,
+        <code>parse.py</code> and <code>schema_infer.py</code>; <code>mcp_server.py</code> is the
+        only file that imports <code>tools.py</code> and <code>ingest.py</code> and turns them
+        into MCP tools and HTTP routes. Nothing reaches back up that chain.
+      </p>
+    </section>
+
+    <section id="ingest">
+      <h2><span class="num">5</span>How ingestion works</h2>
+      <p>
+        The central design constraint: <strong>never store one database row per log line.</strong>
+        A realistic support bundle can be thousands of files and hundreds of millions of lines;
+        a <code>lines</code> table at that scale becomes the bottleneck for both writing and
+        querying. Instead:
+      </p>
+      <table>
+        <tr><th>Stored where</th><th>What</th><th>Scales with</th></tr>
+        <tr>
+          <td><span class="pill">disk</span><br><code>data/zips/&lt;name&gt;.zip</code></td>
+          <td>The uploaded zip itself, copied once, kept permanently. The only copy of actual
+            line text that exists anywhere.</td>
+          <td>total log volume (same as the original zip)</td>
+        </tr>
+        <tr>
+          <td><span class="pill">Postgres</span><br><code>files</code></td>
+          <td>One row per file: path, service/host (parsed from the path), total line count,
+            time span, and which parser it used.</td>
+          <td>file count</td>
+        </tr>
+        <tr>
+          <td><span class="pill">Postgres</span><br><code>events</code></td>
+          <td>A full cached row (raw text + ts/level/pid) <strong>only</strong> for
+            ERROR/FATAL/WARNING and Postgres-style DETAIL/CONTEXT/HINT/STATEMENT continuation
+            lines &mdash; a small fraction of any real log's volume.</td>
+          <td>error/warning count, not total lines</td>
+        </tr>
+        <tr>
+          <td><span class="pill">Postgres</span><br><code>ids</code></td>
+          <td>One row per correlation id found (<code>file_id, line_no, kind, value</code>)
+            &mdash; a pointer, never a copy of the line's text.</td>
+          <td>id-bearing-line count</td>
+        </tr>
+        <tr>
+          <td><span class="pill">Postgres</span><br><code>field_counts</code></td>
+          <td>Per-file histograms (how many of each level/service/host), computed once at
+            ingest, so "how many errors total" is an exact <code>SUM()</code> over a handful of
+            rows, never a line scan.</td>
+          <td>file count &times; distinct values</td>
+        </tr>
+      </table>
+      <p>
+        When a tool needs a line's actual text &mdash; <code>read_window</code>, a
+        <code>lookup_id</code> hit, <code>search_text</code> &mdash; it reopens that one file
+        inside the stored zip and decompresses just it, never the whole dataset. This keeps a
+        read bounded by one file's size, not total log volume.
+      </p>
+      <h3>Format-agnostic parsing</h3>
+      <p>
+        <code>ingest.py</code> samples the first lines of each file. If most match one of the
+        two fast, hardcoded regexes in <code>parse.py</code> (a Postgres-style line, or a
+        <code>"&lt;pid&gt; LEVEL: message (source.cpp+line)"</code> shape with an occasional
+        <code>"*** MM/DD/YY HH:MM:SS ***"</code> banner line carrying the timestamp for what
+        follows), it uses that &mdash; free, no LLM call. Otherwise it fingerprints the sample (a
+        structural hash that collapses digits/hex so similarly-shaped lines hash the same) and
+        calls Ollama once per distinct shape to infer a parsing recipe: format type, field
+        mapping, a severity-normalization table, and the <em>names</em> of whatever
+        correlation-id fields this format uses (not a fixed vocabulary). That recipe is cached in
+        <code>log_schemas</code> by fingerprint, so a second file of the same shape costs nothing
+        further, and the exact same recipe is replayed later at read time (no re-sampling, no
+        risk of drifting to a different schema).
+      </p>
+      <div class="note">
+        A timestamp in the <code>"MM/DD/YY HH:MM:SS"</code> banner shape is normalized to ISO
+        (<code>"YYYY-MM-DD HH:MM:SS"</code>) at parse time, not kept as the original string
+        &mdash; that format sorts wrong as plain text once a dataset spans more than one year or
+        month (month is the leading field, year the trailing one), which silently broke every
+        <code>ORDER BY ts</code> and <code>.sort()</code> in this codebase until this was found
+        and fixed. If you add another hardcoded format whose timestamp isn't already
+        lexicographically sortable, normalize it the same way at parse time rather than patching
+        every sort site.
+      </div>
+      <div class="note">
+        A genuinely huge dataset (thousands of files, hundreds of millions of lines) still
+        requires reading every line once to find the errors and ids in the first place &mdash;
+        measured at roughly 31,500 lines/sec per core for a known format. That's the honest
+        limit of this design; see &sect;10.
+      </div>
+    </section>
+
+    <section id="tools">
+      <h2><span class="num">6</span>The 15 MCP tools</h2>
+      <table class="wide">
+        <tr><th>Tool</th><th>What it does</th></tr>
+        <tr><td><code>ingest</code></td><td>Index a zip (or the default one on disk) and make it the active dataset. Every previously ingested zip stays in Postgres, just inactive.</td></tr>
+        <tr><td><code>list_datasets</code></td><td>Zips already ingested, available to switch to.</td></tr>
+        <tr><td><code>use_dataset</code></td><td>Switch the active dataset without re-ingesting.</td></tr>
+        <tr><td><code>list_files</code></td><td>Every file by path, line/error count, ts_min/ts_max, depth. One row carries <code>"likely_driver": true</code> &mdash; the lowest-depth file with timestamped activity, computed server-side so the agent never has to work this out itself.</td></tr>
+        <tr><td><code>find_errors</code></td><td>ERROR/FATAL/WARNING lines, newest first, ranked so a rare/distinct message outranks routine repeated noise. A hallucination guard drops any service/host filter that doesn't actually occur in the data. If called before anything else this conversation and the question names a service, its result carries a <code>note</code> naming the real driver file by path, so a rarity-ranked symptom line can't silently replace it as the starting point.</td></tr>
+        <tr><td><code>read_window</code></td><td>Lines around a given <code>path:line_no</code>, read live from the stored zip. Flags <code>stop_warning</code> when a line can't be the real stop (activity plainly continues, or the file reports its own clean completion via an <code>exit_marker</code> &mdash; see &sect;7), and surfaces correlation ids in the window as possible next hops.</td></tr>
+        <tr><td><code>lookup_id</code></td><td>Every other line carrying a given correlation id (any kind &mdash; txid, lsn, pid, request_id&hellip;), across every file. Dead-ends mechanically escalate: untried sibling ids first (<code>try_also</code>), then a per-run/per-job subfolder the id's own citations touched that hasn't been explored yet.</td></tr>
+        <tr><td><code>files_for_id</code></td><td>Which files contain a given id, and how many times &mdash; a map before the detailed hop.</td></tr>
+        <tr><td><code>search_text</code></td><td>Keyword fallback when there's no error/id to chase: greps the stored zip directly, bounded to a number of files per call.</td></tr>
+        <tr><td><code>count_by</code></td><td>Exact frequency counts (by level/service/host/pid), optionally bucketed by hour/minute.</td></tr>
+        <tr><td><code>top_templates</code></td><td>Most common recurring message shapes (numbers/ids masked out), among cached significant-level lines.</td></tr>
+        <tr><td><code>window_stats</code></td><td>Exact aggregate facts &mdash; level counts, files touched, time range &mdash; for a time window or file.</td></tr>
+        <tr><td><code>investigation_path</code> <span class="pill new">new</span></td><td>The real "Investigation path" line, rendered mechanically from the read_window/lookup_id calls actually made this conversation &mdash; never from the model's own memory of what it did.</td></tr>
+        <tr><td><code>ruled_out_findings</code> <span class="pill new">new</span></td><td>Every candidate a <code>stop_warning</code> flagged as NOT the cause this conversation, with the real quoted line and reason, ready to disclose as a separate finding.</td></tr>
+        <tr><td><code>root_cause</code> <span class="pill new">new</span></td><td>The most specific real, non-ruled-out ERROR/FATAL line actually visited this conversation, filtered to the same incident window as the first line visited (so a hop into a stale archived log from a different past incident can't be reported as the cause). See &sect;7 for why this exists.</td></tr>
+      </table>
+      <p>
+        Every tool is scoped to the active dataset (<code>_active_zip</code>), so two ingested
+        zips never mix into one answer, and every tool that returns a specific line carries
+        "next_tool" &mdash; one suggestion for what to look at next, never a mandatory script.
+      </p>
+    </section>
+
+    <section id="deterministic">
+      <h2><span class="num">7</span>The deterministic layer</h2>
+      <p>
+        <strong>Why this exists:</strong> across extensive testing, the retrieval model
+        repeatedly did three things no amount of skill-text wording reliably stopped:
+      </p>
+      <ul>
+        <li>Invented its own version of the "Investigation path" &mdash; a hop that never
+          happened, an id substituted with the literal text <code>"kind=pid"</code>, an arrow
+          collapsed to a generic <code>-&gt;</code>.</li>
+        <li>Blended a ruled-out candidate into the real cause's narrative as if they were one
+          continuous sequence, instead of disclosing it as a separate, explicitly ruled-out
+          finding.</li>
+        <li>Ignored a real ERROR it had already fetched via its own tool calls earlier in the
+          same conversation, writing up a dead-end WARNING-level thread instead and concluding
+          "further exploration needed" &mdash; even once a <code>root_cause</code> tool existed
+          and returned the right answer, because nothing forced the model to actually call it or
+          use what it returned.</li>
+      </ul>
+      <p>
+        The fix that actually held up under testing was not more instructions in the skill file
+        &mdash; it was moving the three corrections out of the model's control entirely.
+        <code>mcp_server.py</code> exposes three plain HTTP routes (not MCP tools, so no
+        agent/LLM reasoning is involved in calling them):
+      </p>
+      <pre><code>GET /investigation_path   → {"path": ..., "line": "Investigation path: ..."}
+GET /ruled_out_findings  → {"ruled_out": [...], "notes": [...]}
+GET /root_cause          → {"root_cause": {...}, "line": "Root cause: ..."}</code></pre>
+      <p>
+        <code>langflow_components/append_investigation_path.py</code> is a Langflow custom
+        component wired in as <code>Agent &rarr; Append Investigation Path &rarr; Chat Output</code>
+        (not Agent directly to Chat Output). On every response it:
+      </p>
+      <ol>
+        <li>Strips everything from the model's own <code>"Investigation path:"</code> onward
+          (dot-matches-newline, so a multi-line fabricated version is fully removed, not just its
+          header).</li>
+        <li>Fetches <code>/root_cause</code>; if non-null, prepends <code>**Root cause:** ...</code>
+          in bold at the very top of the answer, regardless of what the model concluded.</li>
+        <li>Fetches <code>/ruled_out_findings</code>; if non-empty, appends an
+          <code>"Also investigated, but ruled out as the cause:"</code> section, mechanically,
+          every time.</li>
+        <li>Fetches <code>/investigation_path</code> and appends the real line verbatim at the
+          end.</li>
+        <li>On any fetch failure, fails loud &mdash; a bracketed
+          <code>"[... lookup failed: ...]"</code> note appears in the chat itself, never a
+          silent gap.</li>
+      </ol>
+      <div class="note">
+        <strong>A generic MCP-server picker field (<code>McpInput</code>) does not work here.</strong>
+        It's tempting to let this component reuse the MCP Tools node's own server picker instead
+        of a hardcoded URL field. Tested and reverted: for the built-in <code>MCPTools</code>
+        component, Langflow resolves the picked server name into its full connection config; for
+        a <em>generic</em> custom component's own <code>McpInput</code> field, it does not &mdash;
+        the saved flow shows an empty <code>config: {}</code>, which throws inside a swallowed
+        exception and produces exactly "looks wired in, does nothing." Use a plain
+        <code>MessageTextInput</code> URL field instead, as the component already does.
+      </div>
+      <h3>Why <code>root_cause</code> needed a time-window guard</h3>
+      <p>
+        An early version of <code>root_cause</code> simply reported "the last ERROR/FATAL line
+        visited, not ruled out." That surfaced a real bug: a decoy correlation-id hop can wander
+        into a stale, archived copy of a log from a completely unrelated past incident (in one
+        verified case, exactly a year earlier) and land on a real ERROR line that is nonetheless
+        irrelevant noise. <code>root_cause</code> now anchors on the timestamp of the very first
+        line visited each conversation and only accepts a candidate within a few days of it
+        &mdash; confirmed directly: the stale decoy is excluded, the real same-incident cause (a
+        few hours later) still qualifies.
+      </p>
+      <h3>Why <code>read_window</code> detects an "exit marker"</h3>
+      <p>
+        A single log file can contain more than one run appended one after another (a process
+        restarts and logs to the same file again). <code>read_window</code>'s own "jump to the
+        newest significant line in this file" can land on a real WARNING that nonetheless belongs
+        to an earlier run that itself exited cleanly &mdash; the model kept treating that WARNING
+        as the stop. <code>read_window</code> now scans ahead for a literal clean-completion
+        phrase (<code>"normal exit"</code>, <code>"shutdown complete"</code>, <code>"exited
+        normally"</code>, etc.); if found, it names the exact quote and line, and &mdash; this
+        part matters as much as detecting it &mdash; if a <em>different</em> pid starts up
+        immediately after that marker, <code>next_tool</code> points directly at
+        <code>lookup_id(pid=&lt;that pid&gt;)</code>, not just a vague "read further" suggestion.
+        A prose warning alone was repeatedly not enough; a concrete next call was.
+      </p>
+    </section>
+
+    <section id="skill">
+      <h2><span class="num">8</span>The skill (system prompt)</h2>
+      <p>
+        <code>lograg/skills/log_analyst.md</code> is the entire behavioral contract for the
+        agent. It deliberately contains <strong>no</strong> fixed tool order, no fixed
+        root-cause stop condition, and no fixed taxonomy of question types &mdash; all three
+        were tried during development and rejected, because a scripted investigation or a fixed
+        answer template silently stops working the moment the question or the log shape doesn't
+        match what was hardcoded. Instead it teaches the agent:
+      </p>
+      <ul>
+        <li>Read the question and decide, in its own words, what would actually answer it
+          &mdash; a cause, a count, a yes/no, a narrative &mdash; rather than sorting it into a
+          fixed category first.</li>
+        <li>Start at the driver/sequencer file (<code>list_files</code>'
+          <code>"likely_driver"</code> row) for <em>any</em> question about a cause, error,
+          warning or issue in a named service &mdash; not only one literally phrased "why did it
+          fail/stop." Judging by what's actually being asked, not matching a fixed phrase, is
+          itself a skill rule now, because the model otherwise treated "explain any errors or
+          warnings" as license to skip straight into a buried per-job file via
+          <code>find_errors</code>.</li>
+        <li>Investigate the way you'd read unfamiliar code: look at what the current tool result
+          contains, decide whether an id or reference in it is worth following, one call at a
+          time &mdash; never several speculative calls in parallel, never a guessed id.</li>
+        <li>Use the server's visited-state tracking (<code>already_visited</code>,
+          <code>template_count</code>) as signals for when to stop searching or backtrack,
+          instead of a hardcoded depth limit.</li>
+        <li>Never present "no line literally says stopped/terminated" as grounds to conclude
+          nothing failed &mdash; most real services only ever log the ERROR that made them unable
+          to continue, never the word "stop" itself.</li>
+        <li>Structure the answer to fit the question's shape, and always cite
+          <code>path:line_no</code> from a tool result actually received &mdash; never a bare
+          file name, never fabricated, never raw tool JSON pasted as the answer.</li>
+      </ul>
+      <div class="note">
+        This file is pushed verbatim into the Langflow flow's Prompt Template node. Editing the
+        local file changes nothing in a running flow until that push happens again, and a running
+        chat session needs to be restarted fresh after any such change (the MCP Tools node also
+        caches its tool list per session).
+      </div>
+      <div class="note warn">
+        <strong>Prose instructions alone proved unreliable for the three failure modes in
+        &sect;7</strong> &mdash; the skill text still states the underlying rules (so the model
+        at least tries), but don't expect wording changes alone to fix a recurring fabrication or
+        omission; that's what the deterministic layer is for.
+      </div>
+    </section>
+
+    <section id="flow">
+      <h2><span class="num">9</span>The Langflow flow, wired</h2>
+      <figure>
+        <img src="flow-screenshot.png" alt="The LogRAG Agent flow in Langflow: Chat Input, a Language Model node, an Agent node, a Prompt Template node holding the skill text, an MCP Tools node listing its actions, an Append Investigation Path custom component, and a Chat Output.">
+        <figcaption>The flow as built in Langflow. The Agent's output feeds the Append
+        Investigation Path custom component (&sect;7), not Chat Output directly.</figcaption>
+      </figure>
+      <table class="wide">
+        <tr><th>Node</th><th>Role</th></tr>
+        <tr><td><strong>Chat Input</strong></td><td>Carries the user's question into the Agent's <code>input_value</code>.</td></tr>
+        <tr><td><strong>Language Model</strong></td><td>Feeds the Agent's <code>Language Model</code> input; this build uses Azure OpenAI GPT-4o. Swapping providers is a one-node change &mdash; just keep it wired the same way.</td></tr>
+        <tr><td><strong>Prompt Template</strong></td><td>Holds <code>log_analyst.md</code>'s full text; feeds the Agent's <code>Agent Instructions</code> (system prompt) &mdash; <strong>not</strong> the Agent's own static system-prompt field, which this flow leaves disconnected.</td></tr>
+        <tr><td><strong>MCP Tools</strong></td><td>Connects to the MCP server (named <code>lograg-rca</code>) and exposes its live 15-tool list as the Agent's callable tools. This list refreshes automatically when the MCP server's own tools change; only a fresh chat session picks that up.</td></tr>
+        <tr><td><strong>Agent</strong></td><td>The ReAct-style loop: reads its instructions and the question, decides which tool to call, reads the result, decides the next call, repeats until it has grounded evidence, then answers.</td></tr>
+        <tr><td><strong>Append Investigation Path</strong></td><td>The deterministic post-processing component (&sect;7) &mdash; force-corrects the answer using <code>/root_cause</code>, <code>/ruled_out_findings</code> and <code>/investigation_path</code> before it ever reaches Chat Output.</td></tr>
+        <tr><td><strong>Chat Output</strong></td><td>Renders the final, already-corrected response.</td></tr>
+      </table>
+    </section>
+
+    <section id="request">
+      <h2><span class="num">10</span>A question, end to end</h2>
+      <ol>
+        <li>You type a question into the Chat Input.</li>
+        <li>The Agent reads its instructions (the skill, via Prompt Template) and the question,
+          and decides &mdash; in its own reasoning, not a hardcoded branch &mdash; whether it
+          needs to <code>ingest()</code> first, or can go straight to investigating.</li>
+        <li>It calls one tool (say <code>list_files</code>, scoped to the named service), gets
+          back real JSON from the MCP server &mdash; which itself queried Postgres and, if
+          needed, read a line straight from the stored zip &mdash; and reads that result.</li>
+        <li>It decides, from what that result actually contains (an id, a <code>next_tool</code>
+          suggestion, an <code>exit_marker</code>, a <code>try_also</code> list), whether to hop
+          again (<code>read_window</code>, <code>lookup_id</code>&hellip;) or whether it already
+          has grounded evidence.</li>
+        <li>Once it does, it stops calling tools and writes an answer shaped to the question
+          (a cause with its evidence chain, a count, a yes/no, a narrative &mdash; whatever
+          fits), citing every specific claim as <code>path:line_no</code> from a tool result it
+          actually received.</li>
+        <li>The Append Investigation Path component intercepts that answer before Chat Output
+          ever sees it: strips any fabricated path, force-prepends the real
+          <strong>Root cause</strong> in bold if one was found, force-appends any ruled-out
+          findings and the real investigation path.</li>
+        <li>Chat Output renders the corrected answer.</li>
+      </ol>
+      <p>
+        Steps 2&ndash;5 are the model's own judgment, governed only by the skill's instructions
+        and the tools' own suggestions &mdash; nothing in this project's code scripts which tool,
+        which id, or when to stop. Step 6 is the opposite: fully deterministic, computed from the
+        same backend state the model saw, and applied whether or not the model's own answer
+        agreed with it.
+      </p>
+    </section>
+
+    <section id="limits">
+      <h2><span class="num">11</span>Known limits &amp; what's next</h2>
+      <ul>
+        <li><strong>Ingest time scales with total line count.</strong> ~31,500 lines/sec/core
+          for a known format; a 900M-line dataset is hours, single-threaded, not seconds. A
+          sampled instant "profile" plus background, newest-file-first indexing would close
+          most of this gap and is deliberately not yet built.</li>
+        <li><strong><code>search_text</code> is bounded</strong>, not exhaustive: it greps the
+          stored zip directly and reports <code>files_scanned</code> vs <code>files_total</code>,
+          since there's no full-text index at this scale.</li>
+        <li><strong><code>top_templates</code> and bucketed <code>count_by</code></strong> only
+          cover cached significant-level lines, not routine log/info volume &mdash; a documented
+          trade-off of never storing those lines.</li>
+        <li><strong>Langflow's MCP Tools node caches its tool list per chat session.</strong> A
+          session opened before the MCP server's tool list changed will fail calling a tool it
+          doesn't recognize; start a new session after rebuilding the MCP server.</li>
+        <li><strong>The deterministic layer corrects three specific, repeatedly-observed failure
+          modes</strong> (&sect;7) &mdash; it is not a general guarantee the model's prose is
+          otherwise fully faithful to its own tool calls. A model can still, for example,
+          summarize a finding imprecisely in its own words even when every citation it gives is
+          real; only cross-checking a specific claim against the live backend (as this project's
+          own testing repeatedly did) catches that category of issue.</li>
+        <li><strong>The exit-marker/new-run-pid/folder-pivot mechanics in &sect;7 are shaped by
+          the one real dataset tested against</strong> (a multi-stage install log that restarts
+          and logs to the same file, with per-node sibling job output files). The detection
+          itself &mdash; a literal completion phrase, a pid change, a nested subfolder &mdash; is
+          written generically, not keyed to this dataset's specific file names, but it has not
+          been verified against a structurally different kind of log.</li>
+      </ul>
+      <p class="toplink"><a href="#overview">&uarr; back to top</a></p>
+    </section>
+
+  </main>
+</div>
+</body>
+</html>

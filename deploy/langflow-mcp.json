@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "lograg-rca": {
+      "command": "python",
+      "args": ["-m", "lograg.mcp_server"],
+      "cwd": "..",
+      "env": {
+        "PYTHONPATH": ".."
+      }
+    }
+  }
+}

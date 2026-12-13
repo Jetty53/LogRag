@@ -1,0 +1,41 @@
+# Self-host with Docker (or Podman):
+#   docker compose --env-file .env -f deploy/docker-compose.yml up --build
+# Ollama stays on the Windows host. Langflow also runs on the host (its Docker
+# image is blocked by org policy here) — see deploy/README.md. Agent graph is
+# built in the Langflow UI.
+services:
+  postgres:
+    container_name: lograg-postgres
+    image: docker.io/library/postgres:16-alpine
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    env_file:
+      - ../.env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lograg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lograg}
+      POSTGRES_DB: ${POSTGRES_DB:-lograg}
+    volumes:
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - pgdata:/var/lib/postgresql/data
+
+  mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp
+    ports:
+      - "${MCP_PORT:-8010}:${MCP_PORT:-8010}"
+    env_file:
+      - ../.env
+    environment:
+      LOGRAG_DATABASE_URL: postgresql://${POSTGRES_USER:-lograg}:${POSTGRES_PASSWORD:-lograg}@lograg-postgres:5432/${POSTGRES_DB:-lograg}
+      FASTMCP_HOST: ${FASTMCP_HOST:-0.0.0.0}
+      MCP_PORT: ${MCP_PORT:-8010}
+    volumes:
+      - ../data:/app/data
+    depends_on:
+      - postgres
+    command: ["python", "-m", "lograg.mcp_server", "--transport", "sse"]
+
+volumes:
+  pgdata:
